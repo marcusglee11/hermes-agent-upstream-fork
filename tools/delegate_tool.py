@@ -659,6 +659,20 @@ def check_delegate_requirements() -> bool:
     return True
 
 
+_OUTCOME_BUNDLE_RULE = (
+    "Outcome bundle rule (mandatory): one delegation owns one coherent "
+    "inspect -> act/assess -> verify -> evidence outcome with acceptance "
+    "criteria. Command-proxy delegation is forbidden. Parallelize only "
+    "independent outcomes."
+)
+
+_PARENT_ACCEPTANCE_RULE = (
+    "Parent Hermes acceptance (mandatory): inspect the actual diff and/or artifacts, read decisive "
+    "test evidence, and check for unrelated changes before accepting a child "
+    "result."
+)
+
+
 def _build_child_system_prompt(
     goal: str,
     context: Optional[str] = None,
@@ -677,7 +691,7 @@ def _build_child_system_prompt(
     the LLM doesn't confabulate nesting capabilities that don't exist.
     """
     parts = [
-        "You are a focused subagent working on a specific delegated task.",
+        "You are a focused subagent owning a specific delegated outcome.",
         "",
         f"YOUR TASK:\n{goal}",
     ]
@@ -690,12 +704,18 @@ def _build_child_system_prompt(
             "Use this exact path for local repository/workdir operations unless the task explicitly says otherwise."
         )
     parts.append(
-        "\nComplete this task using the tools available to you. "
+        "\nOwn one coherent outcome end to end: inspect, act or assess, verify, "
+        "and report evidence. Never be a command proxy; if delegating, "
+        "parallelize only independent outcomes.\n\n"
         "When finished, provide a clear, concise summary of:\n"
         "- What you did\n"
         "- What you found or accomplished\n"
         "- Any files you created or modified\n"
+        "- Actual diff/artifact evidence and decisive test results\n"
         "- Any issues encountered\n\n"
+        "Parent Hermes will inspect that evidence and check for unrelated "
+        "changes before accepting the result. Do not stop at a plan or "
+        "unverified command output.\n\n"
         "Important workspace rule: Never assume a repository lives at /workspace/... or any other container-style path unless the task/context explicitly gives that path. "
         "If no exact local path is provided, discover it first before issuing git/workdir-specific commands.\n\n"
         "Keep your final summary tight: lead with outcomes, prefer bullet "
@@ -719,8 +739,8 @@ def _build_child_system_prompt(
             "You have access to the `delegate_task` tool and CAN spawn "
             "your own subagents to parallelize independent work.\n\n"
             "WHEN to delegate:\n"
-            "- The goal decomposes into 2+ independent subtasks that can "
-            "run in parallel (e.g. research A and B simultaneously).\n"
+            "- The goal decomposes into 2+ independent outcome bundles that "
+            "can run in parallel (e.g. research A and B simultaneously).\n"
             "- A subtask is reasoning-heavy and would flood your context "
             "with intermediate data.\n\n"
             "WHEN NOT to delegate:\n"
@@ -728,6 +748,8 @@ def _build_child_system_prompt(
             "- Trivial tasks you can execute in one or two tool calls.\n"
             "- Re-delegating your entire assigned goal to one worker "
             "(that's just pass-through with no value added).\n\n"
+            "Only delegate independent outcomes; do not split dependent "
+            "stages or create a command-proxy worker.\n\n"
             "Coordinate your workers' results and synthesize them before "
             "reporting back to your parent. You are responsible for the "
             "final summary, not your workers.\n\n"
@@ -3274,11 +3296,14 @@ def _build_top_level_description() -> str:
         "Each subagent gets its own conversation, terminal session, and toolset. "
         "Only the final summary is returned -- intermediate tool results "
         "never enter your context window.\n\n"
+        f"{_OUTCOME_BUNDLE_RULE}\n{_PARENT_ACCEPTANCE_RULE}\n\n"
         "TWO MODES (one of 'goal' or 'tasks' is required):\n"
-        "1. Single task: provide 'goal' (+ optional context and role).\n"
+        "1. Single outcome: provide 'goal' (+ optional context and role) as "
+        "an outcome-sized packet with acceptance criteria.\n"
         f"2. Batch (parallel): provide 'tasks' array with up to {max_children} "
         f"items concurrently for this user (configured via "
-        f"delegation.max_concurrent_children in config.yaml). {nesting_clause}\n\n"
+        f"delegation.max_concurrent_children in config.yaml). "
+        f"{nesting_clause}\n\n"
         "BOTH MODES RUN IN THE BACKGROUND. delegate_task returns immediately — "
         "you and the user keep working, and the completed result re-enters "
         "the conversation as a new message. A "
@@ -3288,7 +3313,8 @@ def _build_top_level_description() -> str:
         "WHEN TO USE delegate_task:\n"
         "- Reasoning-heavy subtasks (debugging, code review, research synthesis)\n"
         "- Tasks that would flood your context with intermediate data\n"
-        "- Parallel independent workstreams (research A and B simultaneously)\n\n"
+        "- Parallel independent workstreams (research A and B "
+        "simultaneously)\n\n"
         "WHEN NOT TO USE (use these instead):\n"
         "- Mechanical multi-step work with no reasoning needed -> use execute_code\n"
         "- Single tool call -> just call the tool directly\n"
@@ -3335,10 +3361,10 @@ def _build_tasks_param_description() -> str:
     except Exception:
         max_children = _DEFAULT_MAX_CONCURRENT_CHILDREN
     return (
-        f"Batch mode: tasks to run in parallel (up to {max_children} for this "
-        f"user, set via delegation.max_concurrent_children). Each gets "
-        "its own subagent with isolated context and terminal session. "
-        "When provided, top-level goal/context/role are ignored."
+        f"Independent outcome bundles (up to {max_children} for this user, set "
+        "via delegation.max_concurrent_children); each gets an isolated "
+        "subagent with its own context and terminal session. When provided, "
+        "top-level goal/context/role are ignored."
     )
 
 
@@ -3375,7 +3401,8 @@ def _build_role_param_description() -> str:
     return (
         "Role of the child agent. 'leaf' (default) = focused "
         "worker, cannot delegate further. 'orchestrator' = can "
-        f"use delegate_task to spawn its own workers. {nesting_note}"
+        "use delegate_task to spawn workers. "
+        f"{nesting_note}"
     )
 
 
@@ -3413,27 +3440,23 @@ DELEGATE_TASK_SCHEMA = {
     # avoids forcing cli.CLI_CONFIG to load before the test conftest can
     # redirect HERMES_HOME.
     "description": (
-        "Spawn one or more subagents in isolated contexts. "
-        "Description is rebuilt at every get_definitions() call to reflect "
-        "the user's current delegation limits."
+        f"{_OUTCOME_BUNDLE_RULE} {_PARENT_ACCEPTANCE_RULE} Description is "
+        "rebuilt at "
+        "every get_definitions() call to reflect the user's current delegation "
+        "limits."
     ),
     "parameters": {
         "type": "object",
         "properties": {
             "goal": {
                 "type": "string",
-                "description": (
-                    "What the subagent should accomplish. Be specific and "
-                    "self-contained -- the subagent knows nothing about your "
-                    "conversation history."
-                ),
+                "description": "One coherent outcome with acceptance criteria and evidence.",
             },
             "context": {
                 "type": "string",
                 "description": (
-                    "Background information the subagent needs: file paths, "
-                    "error messages, project structure, constraints. The more "
-                    "specific you are, the better the subagent performs."
+                    "Relevant paths, errors, constraints, acceptance criteria, "
+                    "and decisive tests or artifacts."
                 ),
             },
             "tasks": {
@@ -3441,7 +3464,10 @@ DELEGATE_TASK_SCHEMA = {
                 "items": {
                     "type": "object",
                     "properties": {
-                        "goal": {"type": "string", "description": "Task goal"},
+                        "goal": {
+                            "type": "string",
+                            "description": "One independent outcome with acceptance criteria and evidence.",
+                        },
                         "context": {
                             "type": "string",
                             "description": "Task-specific context",
@@ -3453,16 +3479,17 @@ DELEGATE_TASK_SCHEMA = {
                         },
                     },
                     "required": ["goal"],
+                    "description": "One independent outcome bundle; do not split dependent stages across items.",
                 },
                 # No maxItems — the runtime limit is configurable via
                 # delegation.max_concurrent_children (default 3) and
                 # enforced with a clear error in delegate_task().
-                "description": "(rebuilt at get_definitions() time)",
+                "description": "Independent outcome bundles (rebuilt with the configured cap).",
             },
             "role": {
                 "type": "string",
                 "enum": ["leaf", "orchestrator"],
-                "description": "(rebuilt at get_definitions() time)",
+                "description": "Child role (rebuilt at get_definitions() time); see top-level role semantics.",
             },
             "background": {
                 "type": "boolean",

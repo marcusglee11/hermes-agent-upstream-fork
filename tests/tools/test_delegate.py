@@ -121,6 +121,56 @@ class TestDelegateRequirements(unittest.TestCase):
             self.assertNotIn("default 3", surface)
             self.assertNotIn("default 2", surface)
 
+    def test_schema_has_compact_outcome_and_parent_acceptance_contract(self):
+        """The top-level description carries the concise safety contract."""
+        from tools.delegate_tool import _build_dynamic_schema_overrides
+
+        overrides = _build_dynamic_schema_overrides()
+        props = overrides["parameters"]["properties"]
+        top_level = overrides["description"].lower()
+
+        for phrase in (
+            "inspect -> act/assess -> verify -> evidence",
+            "command-proxy delegation is forbidden",
+            "parallelize only independent outcomes",
+            "parent hermes",
+            "acceptance (mandatory)",
+            "actual diff",
+            "artifacts",
+            "decisive test evidence",
+            "unrelated changes",
+        ):
+            self.assertIn(phrase, top_level)
+
+        self.assertIn("acceptance criteria", props["goal"]["description"].lower())
+        self.assertIn("evidence", props["goal"]["description"].lower())
+        self.assertIn("independent outcome bundles", props["tasks"]["description"].lower())
+        self.assertNotIn("toolsets", top_level)
+        self.assertNotIn("toolsets", props["tasks"]["description"].lower())
+        self.assertNotIn(
+            "inspect -> act/assess -> verify -> evidence",
+            props["goal"]["description"].lower(),
+        )
+        self.assertNotIn(
+            "inspect -> act/assess -> verify -> evidence",
+            props["tasks"]["description"].lower(),
+        )
+
+    def test_static_schema_fallback_keeps_outcome_contract(self):
+        """Direct schema consumers get the safety contract before dynamic
+        limit text is applied by the registry.
+        """
+        static_text = DELEGATE_TASK_SCHEMA["description"].lower()
+        self.assertIn("inspect -> act/assess -> verify -> evidence", static_text)
+        self.assertIn("command-proxy delegation is forbidden", static_text)
+        self.assertIn("parallelize only independent outcomes", static_text)
+        self.assertIn("parent hermes", static_text)
+        self.assertIn("acceptance (mandatory)", static_text)
+        self.assertIn("actual diff", static_text)
+        self.assertIn("artifacts", static_text)
+        self.assertIn("decisive test evidence", static_text)
+        self.assertIn("unrelated changes", static_text)
+
     def test_schema_overrides_applied_via_get_definitions(self):
         """Registry.get_definitions() must apply dynamic_schema_overrides so
         the model API call sees current values, not the static import-time text.
@@ -154,6 +204,22 @@ class TestChildSystemPrompt(unittest.TestCase):
     def test_empty_context_ignored(self):
         prompt = _build_child_system_prompt("Do something", "  ")
         self.assertNotIn("CONTEXT", prompt)
+
+    def test_prompt_enforces_outcome_bundle_and_parent_acceptance(self):
+        prompt = _build_child_system_prompt("Inspect and fix the failing test")
+        prompt_lower = prompt.lower()
+
+        for phrase in (
+            "one coherent outcome",
+            "inspect, act or assess, verify, and report evidence",
+            "never be a command proxy",
+            "parallelize only independent outcomes",
+            "actual diff/artifact evidence",
+            "decisive test results",
+            "parent hermes",
+            "unrelated changes before accepting",
+        ):
+            self.assertIn(phrase, prompt_lower)
 
 
 class TestStripBlockedTools(unittest.TestCase):
@@ -334,7 +400,7 @@ class TestDelegateTask(unittest.TestCase):
 
     @patch("tools.delegate_tool._run_single_child")
     def test_batch_ignores_toplevel_goal(self, mock_run):
-        """When tasks array is provided, top-level goal/context/toolsets are ignored."""
+        """When tasks are provided, the top-level goal and context are ignored."""
         mock_run.return_value = {
             "task_index": 0, "status": "completed",
             "summary": "Done", "api_calls": 1, "duration_seconds": 1.0
